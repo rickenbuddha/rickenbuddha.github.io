@@ -1,0 +1,576 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Smart DashCam - 外部カメラ対応ドライブレコーダー</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Google Fonts -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;900&family=JetBrains+Mono:wght@500;700&family=Noto+Sans+JP:wght@400;500;700;900&display=swap" rel="stylesheet">
+    <!-- Font Awesome -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <style>
+        body {
+            font-family: 'Inter', 'Noto Sans JP', sans-serif;
+            background-color: #090d16;
+            color: #f8fafc;
+            overscroll-behavior: none;
+        }
+        .mono-font {
+            font-family: 'JetBrains Mono', monospace;
+        }
+        @keyframes rec-pulse {
+            0%, 100% { opacity: 1; transform: scale(1); }
+            50% { opacity: 0.35; transform: scale(0.9); }
+        }
+        .rec-dot {
+            animation: rec-pulse 1.2s infinite ease-in-out;
+        }
+    </style>
+</head>
+<body class="min-h-screen flex flex-col justify-between select-none">
+
+    <!-- トップバー：ステータス & カメラ切替 -->
+    <header class="bg-slate-900/90 backdrop-blur-md border-b border-slate-800 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 z-20">
+        <div class="flex items-center space-x-2.5">
+            <div class="w-8 h-8 rounded-lg bg-red-600 flex items-center justify-center text-white shadow-lg shadow-red-600/30">
+                <i class="fa-solid fa-video text-sm"></i>
+            </div>
+            <div>
+                <h1 class="text-sm sm:text-base font-black tracking-tight text-white leading-none">
+                    SMART DASHCAM
+                </h1>
+                <p class="text-[10px] text-slate-400 mt-0.5">USB外部カメラ / 背面カメラ対応</p>
+            </div>
+        </div>
+
+        <!-- カメラ選択・ループ時間設定 -->
+        <div class="flex items-center gap-2 flex-wrap">
+            <div class="relative">
+                <select id="cameraSelect" aria-label="カメラ選択" class="bg-slate-800 text-slate-100 text-xs font-semibold rounded-lg pl-2.5 pr-7 py-1.5 border border-slate-700 focus:outline-none focus:border-blue-500 max-w-[170px] sm:max-w-[230px] truncate">
+                    <option value="">カメラを検索中...</option>
+                </select>
+            </div>
+            <button id="refreshCamBtn" title="外部カメラを再検出" class="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-xs transition">
+                <i class="fa-solid fa-arrows-rotate"></i>
+            </button>
+            <select id="loopDurationSelect" aria-label="分割時間" class="bg-slate-800 text-slate-100 text-xs font-semibold rounded-lg px-2 py-1.5 border border-slate-700 focus:outline-none">
+                <option value="60">1分ループ</option>
+                <option value="180" selected>3分ループ</option>
+                <option value="300">5分ループ</option>
+            </select>
+        </div>
+    </header>
+
+    <!-- メイン映像エリア -->
+    <main class="relative flex-1 flex items-center justify-center bg-black overflow-hidden">
+        <!-- 非表示の元ビデオ要素（Canvasに描画して日時・速度を焼き込むため） -->
+        <video id="sourceVideo" autoplay playsinline muted class="hidden"></video>
+
+        <!-- オーバーレイ情報付き録画キャンバス -->
+        <canvas id="dashCanvas" class="w-full h-full max-h-[72vh] object-contain block"></canvas>
+
+        <!-- カメラ未接続時の案内オーバーレイ -->
+        <div id="cameraPlaceholder" class="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-slate-950/90 z-10">
+            <div class="w-16 h-16 rounded-2xl bg-blue-500/10 border border-blue-500/30 text-blue-400 flex items-center justify-center text-2xl mb-4">
+                <i class="fa-solid fa-camera-rotate"></i>
+            </div>
+            <h2 class="text-lg font-bold text-white mb-2">カメラへのアクセスを許可してください</h2>
+            <p class="text-xs sm:text-sm text-slate-400 max-w-md mb-5 leading-relaxed">
+                Android端末にUSB変換アダプタ（OTG）で外部カメラを接続している場合は、許可後に上部のリストから外部カメラを選択できます。
+            </p>
+            <button id="startCameraBtn" class="px-6 py-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-sm shadow-lg shadow-blue-600/30 active:scale-95 transition">
+                <i class="fa-solid fa-power-off mr-2"></i>カメラを起動する
+            </button>
+        </div>
+
+        <!-- 録画中バッジ（画面左上） -->
+        <div id="recStatusBadge" class="hidden absolute top-3 left-3 bg-black/70 backdrop-blur-md border border-red-500/50 px-3 py-1.5 rounded-full flex items-center space-x-2 z-10">
+            <span class="w-2.5 h-2.5 rounded-full bg-red-500 rec-dot"></span>
+            <span class="text-xs font-black text-red-400 tracking-wider">REC</span>
+            <span id="recTimerText" class="mono-font text-xs font-bold text-white">00:00</span>
+        </div>
+
+        <!-- GPS・速度表示バッジ（画面右上） -->
+        <div class="absolute top-3 right-3 bg-black/70 backdrop-blur-md border border-slate-700/80 px-3 py-1.5 rounded-xl text-right z-10">
+            <div class="flex items-baseline justify-end space-x-1">
+                <span id="speedValue" class="mono-font text-xl sm:text-2xl font-black text-emerald-400">0</span>
+                <span class="text-[10px] font-bold text-slate-400">km/h</span>
+            </div>
+            <div id="gpsStatusText" class="text-[10px] text-slate-400 flex items-center justify-end gap-1">
+                <i class="fa-solid fa-location-crosshairs text-blue-400"></i>
+                <span>GPS待機中</span>
+            </div>
+        </div>
+    </main>
+
+    <!-- コントロールパネル & 保存済みリスト -->
+    <section class="bg-slate-900 border-t border-slate-800 p-3 sm:p-4 space-y-3 z-20">
+        <!-- 操作ボタン行 -->
+        <div class="max-w-4xl mx-auto flex flex-wrap items-center justify-center gap-3">
+            <!-- 録画開始/停止 -->
+            <button id="toggleRecBtn" disabled class="flex-1 min-w-[140px] max-w-[210px] py-3 px-4 rounded-2xl bg-red-600 disabled:bg-slate-800 disabled:text-slate-500 hover:bg-red-500 text-white font-black text-sm shadow-lg flex items-center justify-center space-x-2 active:scale-95 transition">
+                <i id="recBtnIcon" class="fa-solid fa-circle"></i>
+                <span id="recBtnLabel">録画スタート</span>
+            </button>
+
+            <!-- イベント保護（緊急保存） -->
+            <button id="lockEventBtn" disabled class="py-3 px-4 rounded-2xl bg-amber-500 disabled:bg-slate-800 disabled:text-slate-500 hover:bg-amber-400 text-slate-950 font-black text-sm shadow-lg flex items-center justify-center space-x-1.5 active:scale-95 transition">
+                <i class="fa-solid fa-shield-halved"></i>
+                <span>イベント保護</span>
+            </button>
+
+            <!-- 静止画スナップショット -->
+            <button id="snapshotBtn" disabled class="py-3 px-4 rounded-2xl bg-slate-800 disabled:text-slate-600 hover:bg-slate-700 text-white font-bold text-sm border border-slate-700 flex items-center justify-center space-x-1.5 active:scale-95 transition">
+                <i class="fa-solid fa-camera"></i>
+                <span class="hidden sm:inline">静止画</span>
+            </button>
+
+            <!-- 録画一覧ドロワー開閉 -->
+            <button id="toggleClipsBtn" class="py-3 px-4 rounded-2xl bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/30 font-bold text-sm flex items-center justify-center space-x-1.5 transition">
+                <i class="fa-solid fa-folder-open"></i>
+                <span>保存データ (<span id="clipCountBadge">0</span>)</span>
+            </button>
+        </div>
+
+        <!-- 保存済みクリップ一覧パネル（折りたたみ式） -->
+        <div id="clipsDrawer" class="hidden max-w-4xl mx-auto bg-slate-950 border border-slate-800 rounded-2xl p-3 space-y-2 max-h-56 overflow-y-auto">
+            <div class="flex items-center justify-between border-b border-slate-800 pb-2">
+                <span class="text-xs font-bold text-slate-300">
+                    <i class="fa-solid fa-film mr-1.5 text-blue-400"></i>一時保存クリップ（最大5件まで自動循環・保護データ除く）
+                </span>
+                <button id="closeClipsBtn" class="text-xs text-slate-400 hover:text-white px-2 py-0.5">閉じる</button>
+            </div>
+            <div id="clipsList" class="space-y-2 text-xs">
+                <p class="text-slate-500 text-center py-4">まだ録画データはありません</p>
+            </div>
+        </div>
+    </section>
+
+    <!-- カスタム通知トースト -->
+    <div id="toast" class="fixed bottom-24 left-1/2 -translate-x-1/2 z-50 hidden bg-slate-800 border border-slate-700 text-white text-xs font-bold px-4 py-2.5 rounded-xl shadow-2xl flex items-center space-x-2">
+        <i class="fa-solid fa-circle-info text-blue-400"></i>
+        <span id="toastText">通知</span>
+    </div>
+
+    <script>
+        // 状態管理
+        const state = {
+            stream: null,
+            mediaRecorder: null,
+            recordedChunks: [],
+            isRecording: false,
+            isCurrentLocked: false,
+            recStartTime: 0,
+            timerInterval: null,
+            loopTimeout: null,
+            speedKmh: 0,
+            coordsText: 'GPS: 取得中...',
+            clips: [], // { id, name, url, sizeMB, locked, timestamp }
+            maxNormalClips: 5,
+            wakeLock: null
+        };
+
+        // DOM取得
+        const sourceVideo = document.getElementById('sourceVideo');
+        const dashCanvas = document.getElementById('dashCanvas');
+        const ctx = dashCanvas.getContext('2d');
+        const cameraSelect = document.getElementById('cameraSelect');
+        const refreshCamBtn = document.getElementById('refreshCamBtn');
+        const loopDurationSelect = document.getElementById('loopDurationSelect');
+        const cameraPlaceholder = document.getElementById('cameraPlaceholder');
+        const startCameraBtn = document.getElementById('startCameraBtn');
+
+        const toggleRecBtn = document.getElementById('toggleRecBtn');
+        const recBtnIcon = document.getElementById('recBtnIcon');
+        const recBtnLabel = document.getElementById('recBtnLabel');
+        const lockEventBtn = document.getElementById('lockEventBtn');
+        const snapshotBtn = document.getElementById('snapshotBtn');
+
+        const recStatusBadge = document.getElementById('recStatusBadge');
+        const recTimerText = document.getElementById('recTimerText');
+        const speedValue = document.getElementById('speedValue');
+        const gpsStatusText = document.getElementById('gpsStatusText');
+
+        const toggleClipsBtn = document.getElementById('toggleClipsBtn');
+        const closeClipsBtn = document.getElementById('closeClipsBtn');
+        const clipsDrawer = document.getElementById('clipsDrawer');
+        const clipsList = document.getElementById('clipsList');
+        const clipCountBadge = document.getElementById('clipCountBadge');
+
+        function showToast(msg) {
+            const toast = document.getElementById('toast');
+            document.getElementById('toastText').textContent = msg;
+            toast.classList.remove('hidden');
+            clearTimeout(window.toastTimer);
+            window.toastTimer = setTimeout(() => toast.classList.add('hidden'), 2800);
+        }
+
+        // スリープ防止（Wake Lock API）
+        async function requestWakeLock() {
+            try {
+                if ('wakeLock' in navigator) {
+                    state.wakeLock = await navigator.wakeLock.request('screen');
+                }
+            } catch (err) {
+                console.warn('WakeLock未対応または拒否:', err);
+            }
+        }
+
+        // GPS速度・位置情報の監視
+        function initGeolocation() {
+            if (!('geolocation' in navigator)) {
+                gpsStatusText.innerHTML = '<span>GPS非対応</span>';
+                return;
+            }
+            navigator.geolocation.watchPosition(
+                (pos) => {
+                    const spd = pos.coords.speed; // m/s
+                    state.speedKmh = spd !== null && spd >= 0 ? Math.round(spd * 3.6) : 0;
+                    speedValue.textContent = state.speedKmh;
+                    const lat = pos.coords.latitude.toFixed(4);
+                    const lon = pos.coords.longitude.toFixed(4);
+                    state.coordsText = `LAT:${lat} LON:${lon}`;
+                    gpsStatusText.innerHTML = `<i class="fa-solid fa-satellite-dish text-emerald-400"></i><span>GPS測位中</span>`;
+                },
+                () => {
+                    state.coordsText = 'GPS: 信号なし';
+                    gpsStatusText.innerHTML = `<i class="fa-solid fa-triangle-exclamation text-amber-400"></i><span>GPS未取得</span>`;
+                },
+                { enableHighAccuracy: true, maximumAge: 1000 }
+            );
+        }
+
+        // カメラデバイス一覧の取得（USB外部カメラ含む）
+        async function populateCameraList() {
+            try {
+                const devices = await navigator.mediaDevices.enumerateDevices();
+                const videoDevices = devices.filter(d => d.kind === 'videoinput');
+                const currentVal = cameraSelect.value;
+                cameraSelect.innerHTML = '';
+
+                if (videoDevices.length === 0) {
+                    cameraSelect.innerHTML = '<option value="">カメラが見つかりません</option>';
+                    return;
+                }
+
+                videoDevices.forEach((device, idx) => {
+                    const option = document.createElement('option');
+                    option.value = device.deviceId;
+                    const label = device.label || `カメラ ${idx + 1}`;
+                    // 外部カメラらしき名称には目印をつける
+                    const isExternal = /usb|external|uvc|capture|webcam/i.test(label);
+                    option.textContent = isExternal ? `🔌 [外部] ${label}` : label;
+                    cameraSelect.appendChild(option);
+                });
+
+                if (currentVal && [...cameraSelect.options].some(o => o.value === currentVal)) {
+                    cameraSelect.value = currentVal;
+                } else {
+                    // 外部カメラまたは背面カメラを優先選択
+                    const preferred = videoDevices.find(d => /usb|external|uvc|back|rear|環境/i.test(d.label));
+                    if (preferred) cameraSelect.value = preferred.deviceId;
+                }
+            } catch (err) {
+                console.error('デバイス列挙エラー:', err);
+            }
+        }
+
+        // カメラ映像の開始
+        async function startCamera(deviceId = null) {
+            try {
+                if (state.stream) {
+                    state.stream.getTracks().forEach(t => t.stop());
+                }
+
+                const constraints = {
+                    video: deviceId
+                        ? { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } }
+                        : { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+                    audio: true
+                };
+
+                try {
+                    state.stream = await navigator.mediaDevices.getUserMedia(constraints);
+                } catch {
+                    // マイク権限がない環境向けに映像のみで再試行
+                    delete constraints.audio;
+                    state.stream = await navigator.mediaDevices.getUserMedia(constraints);
+                }
+
+                sourceVideo.srcObject = state.stream;
+                await sourceVideo.play();
+
+                cameraPlaceholder.classList.add('hidden');
+                toggleRecBtn.disabled = false;
+                snapshotBtn.disabled = false;
+
+                await populateCameraList();
+                const activeTrack = state.stream.getVideoTracks()[0];
+                if (activeTrack && activeTrack.getSettings().deviceId) {
+                    cameraSelect.value = activeTrack.getSettings().deviceId;
+                }
+
+                requestWakeLock();
+                startCanvasRenderLoop();
+                showToast('カメラ映像を接続しました');
+            } catch (err) {
+                console.error(err);
+                showToast('カメラを起動できませんでした。ブラウザの権限とUSB接続を確認してください');
+            }
+        }
+
+        // Canvasへのリアルタイム描画（日時・速度・GPS情報を焼き込み）
+        function startCanvasRenderLoop() {
+            function drawFrame() {
+                if (sourceVideo.readyState >= 2) {
+                    const vw = sourceVideo.videoWidth || 1280;
+                    const vh = sourceVideo.videoHeight || 720;
+                    if (dashCanvas.width !== vw || dashCanvas.height !== vh) {
+                        dashCanvas.width = vw;
+                        dashCanvas.height = vh;
+                    }
+
+                    // カメラ映像描画
+                    ctx.drawImage(sourceVideo, 0, 0, vw, vh);
+
+                    // 下部情報バー（録画映像にも焼き込まれる）
+                    const barH = Math.max(36, Math.round(vh * 0.065));
+                    ctx.fillStyle = 'rgba(0, 0, 0, 0.62)';
+                    ctx.fillRect(0, vh - barH, vw, barH);
+
+                    const now = new Date();
+                    const dateStr = `${now.getFullYear()}/${String(now.getMonth() + 1).padStart(2, '0')}/${String(now.getDate()).padStart(2, '0')} ` +
+                                    `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
+
+                    const fontSize = Math.max(14, Math.round(barH * 0.48));
+                    ctx.font = `700 ${fontSize}px "JetBrains Mono", monospace`;
+                    ctx.fillStyle = '#ffffff';
+                    ctx.textBaseline = 'middle';
+
+                    // 左側：日時 & RECマーク
+                    ctx.textAlign = 'left';
+                    const recPrefix = state.isRecording ? (state.isCurrentLocked ? '● [保護中] ' : '● REC ') : 'STBY ';
+                    ctx.fillStyle = state.isRecording ? (state.isCurrentLocked ? '#fbbf24' : '#f87171') : '#94a3b8';
+                    ctx.fillText(recPrefix, 16, vh - barH / 2);
+
+                    const prefixWidth = ctx.measureText(recPrefix).width;
+                    ctx.fillStyle = '#ffffff';
+                    ctx.fillText(`${dateStr}  ${state.coordsText}`, 16 + prefixWidth, vh - barH / 2);
+
+                    // 右側：速度
+                    ctx.textAlign = 'right';
+                    ctx.fillStyle = '#34d399';
+                    ctx.fillText(`${state.speedKmh} km/h`, vw - 16, vh - barH / 2);
+                }
+                requestAnimationFrame(drawFrame);
+            }
+            requestAnimationFrame(drawFrame);
+        }
+
+        // ループ録画の1チャンク開始
+        function startRecordingSegment() {
+            if (!state.stream) return;
+
+            state.recordedChunks = [];
+            state.isCurrentLocked = false;
+            lockEventBtn.disabled = false;
+            lockEventBtn.classList.remove('ring-4', 'ring-amber-300');
+
+            // オーバーレイ付きCanvasの映像ストリーム + 元ストリームの音声を結合
+            const canvasStream = dashCanvas.captureStream(30);
+            const audioTracks = state.stream.getAudioTracks();
+            if (audioTracks.length > 0) {
+                canvasStream.addTrack(audioTracks[0]);
+            }
+
+            const mimeOptions = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4'];
+            const supportedMime = mimeOptions.find(m => MediaRecorder.isTypeSupported(m)) || '';
+
+            try {
+                state.mediaRecorder = supportedMime
+                    ? new MediaRecorder(canvasStream, { mimeType: supportedMime })
+                    : new MediaRecorder(canvasStream);
+            } catch (e) {
+                showToast('このブラウザでは録画形式がサポートされていません');
+                return;
+            }
+
+            state.mediaRecorder.ondataavailable = (e) => {
+                if (e.data && e.data.size > 0) {
+                    state.recordedChunks.push(e.data);
+                }
+            };
+
+            state.mediaRecorder.onstop = () => {
+                saveRecordedClip(supportedMime || 'video/webm');
+                // ループ継続中なら次のセグメントを即座に開始
+                if (state.isRecording) {
+                    startRecordingSegment();
+                }
+            };
+
+            state.mediaRecorder.start(1000);
+            state.recStartTime = Date.now();
+
+            // 指定秒数で自動分割（ループ録画）
+            const loopSec = parseInt(loopDurationSelect.value, 10) || 180;
+            clearTimeout(state.loopTimeout);
+            state.loopTimeout = setTimeout(() => {
+                if (state.isRecording && state.mediaRecorder && state.mediaRecorder.state === 'recording') {
+                    state.mediaRecorder.stop();
+                }
+            }, loopSec * 1000);
+        }
+
+        // 録画開始/停止トグル
+        function toggleRecording() {
+            if (!state.isRecording) {
+                state.isRecording = true;
+                recBtnIcon.className = 'fa-solid fa-stop';
+                recBtnLabel.textContent = '録画ストップ';
+                toggleRecBtn.classList.replace('bg-red-600', 'bg-slate-700');
+                recStatusBadge.classList.remove('hidden');
+
+                startRecordingSegment();
+
+                state.timerInterval = setInterval(() => {
+                    const sec = Math.floor((Date.now() - state.recStartTime) / 1000);
+                    const mm = String(Math.floor(sec / 60)).padStart(2, '0');
+                    const ss = String(sec % 60).padStart(2, '0');
+                    recTimerText.textContent = `${mm}:${ss}`;
+                }, 500);
+
+                showToast('ドライブレコーダー録画を開始しました');
+            } else {
+                state.isRecording = false;
+                clearTimeout(state.loopTimeout);
+                clearInterval(state.timerInterval);
+                if (state.mediaRecorder && state.mediaRecorder.state === 'recording') {
+                    state.mediaRecorder.stop();
+                }
+                recBtnIcon.className = 'fa-solid fa-circle';
+                recBtnLabel.textContent = '録画スタート';
+                toggleRecBtn.classList.replace('bg-slate-700', 'bg-red-600');
+                recStatusBadge.classList.add('hidden');
+                lockEventBtn.disabled = true;
+                showToast('録画を停止し、データを保存しました');
+            }
+        }
+
+        // クリップ保存＆古い通常録画の自動上書き削除
+        function saveRecordedClip(mimeType) {
+            if (state.recordedChunks.length === 0) return;
+            const blob = new Blob(state.recordedChunks, { type: mimeType });
+            const url = URL.createObjectURL(blob);
+            const now = new Date();
+            const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}_` +
+                          `${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}${String(now.getSeconds()).padStart(2, '0')}`;
+            const ext = mimeType.includes('mp4') ? 'mp4' : 'webm';
+
+            state.clips.unshift({
+                id: Date.now() + Math.random(),
+                name: `${state.isCurrentLocked ? '[保護]_' : ''}DashCam_${stamp}.${ext}`,
+                url,
+                sizeMB: (blob.size / (1024 * 1024)).toFixed(1),
+                locked: state.isCurrentLocked,
+                timeText: now.toLocaleTimeString('ja-JP')
+            });
+
+            // 保護されていない通常クリップが上限を超えたら古いものから削除（ループ上書き）
+            const normalClips = state.clips.filter(c => !c.locked);
+            if (normalClips.length > state.maxNormalClips) {
+                const toRemove = normalClips.slice(state.maxNormalClips);
+                toRemove.forEach(oldClip => {
+                    URL.revokeObjectURL(oldClip.url);
+                    state.clips = state.clips.filter(c => c.id !== oldClip.id);
+                });
+            }
+
+            renderClipsList();
+        }
+
+        // 保存データ一覧の描画
+        function renderClipsList() {
+            clipCountBadge.textContent = state.clips.length;
+            if (state.clips.length === 0) {
+                clipsList.innerHTML = '<p class="text-slate-500 text-center py-4">まだ録画データはありません</p>';
+                return;
+            }
+
+            clipsList.innerHTML = state.clips.map(clip => `
+                <div class="flex items-center justify-between bg-slate-900 border ${clip.locked ? 'border-amber-500/50' : 'border-slate-800'} rounded-xl px-3 py-2 gap-2">
+                    <div class="min-w-0 flex-1">
+                        <div class="flex items-center gap-1.5">
+                            ${clip.locked ? '<span class="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-400 text-[10px] font-bold">保護</span>' : ''}
+                            <p class="font-bold text-slate-200 truncate">${clip.name}</p>
+                        </div>
+                        <p class="text-[10px] text-slate-400">${clip.timeText} ・ ${clip.sizeMB} MB</p>
+                    </div>
+                    <div class="flex items-center gap-1.5">
+                        <a href="${clip.url}" download="${clip.name}" class="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-bold text-[11px] transition">
+                            <i class="fa-solid fa-download mr-1"></i>保存
+                        </a>
+                        <button onclick="deleteClip(${clip.id})" class="p-1.5 rounded-lg bg-slate-800 hover:bg-red-600/80 text-slate-400 hover:text-white transition" title="削除">
+                            <i class="fa-solid fa-trash-can"></i>
+                        </button>
+                    </div>
+                </div>
+            `).join('');
+        }
+
+        window.deleteClip = function(id) {
+            const target = state.clips.find(c => c.id === id);
+            if (target) URL.revokeObjectURL(target.url);
+            state.clips = state.clips.filter(c => c.id !== id);
+            renderClipsList();
+        };
+
+        // イベントリスナー登録
+        startCameraBtn.addEventListener('click', () => startCamera());
+        refreshCamBtn.addEventListener('click', async () => {
+            await populateCameraList();
+            showToast('カメラ一覧を更新しました');
+        });
+        cameraSelect.addEventListener('change', (e) => {
+            if (state.isRecording) {
+                showToast('録画中はカメラを切り替えられません');
+                return;
+            }
+            if (e.target.value) startCamera(e.target.value);
+        });
+
+        toggleRecBtn.addEventListener('click', toggleRecording);
+
+        lockEventBtn.addEventListener('click', () => {
+            if (!state.isRecording) return;
+            state.isCurrentLocked = true;
+            lockEventBtn.classList.add('ring-4', 'ring-amber-300');
+            showToast('現在の録画ファイルを「上書き保護」に設定しました！');
+        });
+
+        snapshotBtn.addEventListener('click', () => {
+            const link = document.createElement('a');
+            link.download = `DashCam_Snap_${Date.now()}.png`;
+            link.href = dashCanvas.toDataURL('image/png');
+            link.click();
+            showToast('現在の映像を静止画で保存しました');
+        });
+
+        toggleClipsBtn.addEventListener('click', () => clipsDrawer.classList.toggle('hidden'));
+        closeClipsBtn.addEventListener('click', () => clipsDrawer.classList.add('hidden'));
+
+        // USB機器の抜き差し検知
+        if (navigator.mediaDevices && 'ondevicechange' in navigator.mediaDevices) {
+            navigator.mediaDevices.ondevicechange = () => {
+                populateCameraList();
+                showToast('カメラ機器の接続変更を検出しました');
+            };
+        }
+
+        // 初期化
+        initGeolocation();
+    </script>
+</body>
+</html>
